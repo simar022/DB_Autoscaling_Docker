@@ -1,230 +1,167 @@
-# DB_Autoscaling_Docker
+# DB Autoscaling Docker
 
 ## 🚀 Project Overview
 
-DB_Autoscaling_Docker demonstrates a full-stack Docker-based autoscaling prototype with MySQL master/slave replication, backend API clustering, a reverse proxy front-end, monitoring tools, and load generation.
+This project is a full-stack, containerized database autoscaling demo featuring:
 
-Key components:
-
-- `nginx` for static UI + reverse proxy to backend cluster
-- `backend` (Node.js/Express) with read-from-slave and write-to-master split
-- `db-master` MySQL primary
-- `db-slave` MySQL replicas
-- `prometheus` + `nginx-exporter` for metrics
-- `grafana` dashboard for visualization
-- `locustfile.py` load testing scenario
-- `autoscale.sh` runtime scaling controller
-- `db_replica.sh` replication setup
+- **Nginx** reverse proxy and static frontend
+- **Node.js/Express backend** with:
+  - MySQL master/slave split (writes to master, reads from slaves)
+  - OpenTelemetry tracing (Jaeger)
+  - Loki logging
+  - Prometheus metrics
+- **MySQL master/slave** with automated replication
+- **Prometheus** and **Grafana** for monitoring
+- **Locust** for load testing
+- **Robust autoscaling** via `autoscale.sh`
 
 ---
 
-## 🧩 Architecture
+## 🏗️ Architecture
 
-- Nginx exposes one endpoint (`/api/*`).
-- Backend replicas (Docker compose scaled) share HTTP load and access DB:
-  - GET `/api/data` -> slave (reads)
-  - POST `/api/data` -> master (writes)
-- Master enforces DB schema and writes updates to binlog
-- Slaves connect to master binlog and replicate writes using `replicator` user
-- Health check endpoint `/api/health` returns CPU/memory metrics for autoscaler
-- Prometheus scrapes Nginx exporter for request counters
-- Grafana uses Prometheus datasource for real-time dashboarding
+- Nginx exposes `/api/*` endpoints and serves the dashboard UI
+- Backend is horizontally scalable (Docker Compose `replicas`)
+- Reads are served from MySQL slaves, writes go to master
+- Health and metrics endpoints for monitoring and autoscaling
+- Prometheus scrapes:
+  - Nginx exporter
+  - Backend `/metrics`
+  - Node exporter
+  - MySQL exporter
+- Grafana dashboards for real-time cluster and DB metrics
+- Autoscaler script dynamically scales backend and DB slaves
 
 ---
 
 ## 📦 Requirements
 
 - Docker Engine (v20+)
-- Docker Compose (v2+) or `docker compose`
-- Node.js (for local backend dev only, optional)
+- Docker Compose v2+
+- Node.js (for local backend dev, optional)
 - Locust (for load testing, optional)
 
 ---
 
-## ⚡ Quick Start (All-in-One)
+## ⚡ Quick Start
 
-1. From repo root:
-
-    ```bash
-    docker compose up -d --build
-    ```
-
-2. Start replication bootstrap (wait for DB master to be healthy):
-
-    ```bash
-    ./db_replica.sh
-    ```
-
-3. Open services:
-   - UI/Nginx: `http://localhost`
-   - Prometheus: `http://localhost:9090`
-   - Grafana: `http://localhost:3001` (user: `admin` / password: `admin`)
-
-4. Optional load test from this host:
-
-    ```bash
-    locust -f locustfile.py --host=http://localhost
-    ```
-
-5. Optional autoscaling controller:
-
-    ```bash
-    chmod +x autoscale.sh
-    ./autoscale.sh
-    ```
-
----
-
-## 🔧 Component Configuration
-
-### Docker Compose
-
-- `backend` depends on `db-master` being healthy and uses env vars:
-  - `DB_MASTER=db-master`
-  - `DB_SLAVE=db-slave`
-- default backend pool points to `db-slave` for reads
-- master pool is explicitly host `db-master` for writes
-
-### MySQL Master (`mysql-master/master.cnf`)
-
-- includes `log-bin=mysql-bin`, `server-id=1`, `binlog-format=row`
-
-### MySQL Slave (`mysql-slave/slave.cnf`)
-
-- includes `server-id=2`, `read_only=ON`, `relay_log` settings
-
-### Analytics
-
-- `prometheus/prometheus.yml` scrapes `nginx-exporter:9113`
-
----
-
-## 🧪 API Endpoints
-
-- `GET /api/data`
-  - returns recent `entries` (slave read path)
-  - JSON includes `source`, `served_by`, `timestamp`
-- `POST /api/data`
-  - inserts row into `entries` on master
-  - request body keys: `name`, `email`, `message`
-- `GET /api/health`
-  - returns backend health, CPU and memory metrics
-
----
-
-## 📝 Frontend Behavior
-
-`frontend/index.html` is a static UI that:
-
-- submits write payloads to `/api/data`
-- polls `/api/data` every 1.2s
-- renders table and charts for cluster nodes, latency, and traffic state
-- dynamically highlights node metrics
-
----
-
-## 🛠️ Autoscaling Script (`autoscale.sh`)
-
-- Monitors backend API CPU from `/api/health` per container
-- uses thresholds:
-  - scale up if avg CPU > 40%
-  - scale down if avg CPU < 15%
-- maintains `MIN_SLAVES=2`, `MAX_SLAVES=8`
-- scales with `docker compose up -d --scale db-slave=... --scale backend=...`
-- configures new slaves asynchronously (`async_configure_slave`)
-
-> note: this script uses container names from compose v2 (`db-autoscaling-docker-db-master-1`) and assumes consistent naming
-
----
-
-## 📈 Replication Setup (`db_replica.sh`)
-
-- waits for master `mysqladmin ping`
-- creates `replicator` user with `mysql_native_password`
-- creates `app_db.entries` table
-- queries `SHOW MASTER STATUS`
-- for each slave container, runs `CHANGE MASTER TO ...`, `START SLAVE`
-- checks `Slave_IO_Running` and skips if already synced
-
----
-
-## ✅ Validation
-
-1. Ensure all containers are running:
-
-   ```bash
-   docker compose ps
-   ```
-
-2. Check backend logs for connected master/slave queries:
-
-   ```bash
-   docker logs -f backend
-   ```
-
-3. Inspect replication status:
-
-   ```bash
-   docker exec db-slave mysql -uroot -ppassword -e "SHOW SLAVE STATUS\G"
-   ```
-
-4. Hit API manually:
-
-   ```bash
-   curl http://localhost/api/data
-   curl -X POST http://localhost/api/data -H 'Content-Type: application/json' -d '{"name":"x","email":"x@x.com","message":"hi"}'
-   ```
-
----
-
-## 🐞 Troubleshooting
-
-- permission issues on scripts: `chmod +x autoscale.sh db_replica.sh`
-- `docker compose up` fails due MySQL not ready: run `docker compose down && docker compose up -d` and rerun `./db_replica.sh`
-- slaves stuck with `Slave_IO_Running: No` / `Slave_SQL_Running: No`:
-  - verify `db-master` coordinates in `SHOW MASTER STATUS` and `CHANGE MASTER TO`
-  - inspect `docker exec db-slave mysql -e 'SHOW SLAVE STATUS\G'`
-- backend connect timeout: ensure the `replicator` user exists and password matches
-
----
-
-## 🧾 Development Notes
-
-- Backend is Node.js only (no auto npm script in compose): you can also run directly with:
+1. Build and start all services:
 
   ```bash
-  cd backend
-  npm install
-  node server.js
+  docker compose up -d --build
   ```
 
-- To add more slaves in one shot:
+2. Bootstrap DB replication (after master is healthy):
 
   ```bash
-  docker compose up -d --scale db-slave=4 --scale backend=4
   ./db_replica.sh
   ```
 
-- For production, secure credentials and remove root tags from API.
+3. Access services:
+
+- UI: http://localhost
+- Prometheus: http://localhost:9090
+- Grafana: http://localhost:3001 (admin/admin)
+
+4. (Optional) Run load test:
+
+  ```bash
+  locust -f locustfile.py --host=http://localhost
+  ```
+
+5. (Optional) Start autoscaler:
+
+  ```bash
+  chmod +x autoscale.sh
+  ./autoscale.sh
+  ```
+
+---
+
+## 🧩 Component Details
+
+### Backend (`backend/`)
+
+- Node.js/Express API
+- OpenTelemetry tracing (Jaeger)
+- Loki logging
+- Prometheus `/metrics` endpoint
+- `/api/data` (GET: read from slave, POST: write to master)
+- `/api/health` (returns CPU/memory for autoscaler)
+
+### Frontend (`frontend/`)
+
+- Modern dashboard UI (Tailwind, Chart.js)
+- Live cluster metrics, node health, and traffic state
+
+### Database
+
+- MySQL master (`mysql-master/`)
+- MySQL slaves (`mysql-slave/`)
+- Replication and schema auto-setup via `db_replica.sh`
+
+### Monitoring
+
+- Prometheus config in `prometheus/prometheus.yml`
+- Grafana datasources for Prometheus, Loki, Jaeger
+- Exporters for Nginx, Node, MySQL
+
+### Autoscaling (`autoscale.sh`)
+
+- Monitors backend CPU via `/api/health`
+- Scales backend and slave containers (min 2, max 8)
+- Cooldown and health checks for robust scaling
+
+---
+
+## 🛠️ Validation & Troubleshooting
+
+1. Check containers:
+
+  ```bash
+  docker compose ps
+  ```
+
+2. Backend logs:
+
+  ```bash
+  docker logs -f backend
+  ```
+
+3. Replication status:
+
+  ```bash
+  docker exec db-slave mysql -uroot -ppassword -e "SHOW SLAVE STATUS\G"
+  ```
+
+4. API test:
+
+  ```bash
+  curl http://localhost/api/data
+  curl -X POST http://localhost/api/data -H 'Content-Type: application/json' -d '{"name":"x","email":"x@x.com","message":"hi"}'
+  ```
+
+**Common Issues:**
+
+- Permission errors: `chmod +x autoscale.sh db_replica.sh`
+- MySQL not ready: restart containers and rerun `./db_replica.sh`
+- Replication stuck: check master/slave status and credentials
 
 ---
 
 ## 🗂️ Directory Structure
 
-- `backend/` - Express API container
-- `frontend/` - UI static files
-- `nginx/` - Nginx config and reverse proxy
+- `backend/` - Express API, tracing, logging, metrics
+- `frontend/` - Dashboard UI
+- `nginx/` - Reverse proxy config
 - `mysql-master/`, `mysql-slave/` - MySQL configs
-- `prometheus/` - monitoring config
-- `locustfile.py` - load test scenario
-- `autoscale.sh` - autoscaling daemon logic
-- `db_replica.sh` - replication init script
+- `prometheus/` - Prometheus config
+- `grafana/` - Grafana provisioning
+- `locustfile.py` - Load test scenario
+- `autoscale.sh` - Autoscaling logic
+- `db_replica.sh` - Replication setup
 
 ---
 
 ## 📌 Credits
 
-- Built for DB autoscaling demo with Docker Compose, MySQL replication, Prometheus, and Grafana.
-- Author: Simarjit Singh
-
----
+Built by Simarjit Singh for DB autoscaling, monitoring, and observability demo with Docker Compose, MySQL, Prometheus, Grafana, Loki, and Jaeger.
